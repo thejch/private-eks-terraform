@@ -413,5 +413,6 @@ The internet gateway then exists, but nothing behind the load balancer is reacha
 
 ## How this was built
 
-Built with Claude Code. I made the design decisions and reviewed every change; Claude Code wrote
-most of the code. I deployed it in my own AWS account and checked the result.
+I made the design decisions, reviewed every change, and deployed and tested it in my own AWS
+account. I used Claude Code to write most of the code and the first drafts of the write-ups, and
+to review both.

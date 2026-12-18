@@ -79,8 +79,9 @@ module "vpc_endpoints" {
     {
       for service, purpose in local.interface_endpoints : service => {
         service = service
-        # The module passes null, which AWS treats as false. Private DNS makes the normal
-        # regional hostnames (e.g. api.ecr.us-west-2.amazonaws.com) resolve to the endpoint.
+        # Unset, the module passes null and the AWS provider defaults it to false. Private DNS
+        # makes the normal regional hostnames (e.g. api.ecr.us-west-2.amazonaws.com) resolve to
+        # the endpoint.
         private_dns_enabled = true
         tags                = { Name = "${var.name}-${service}", Purpose = purpose }
       }

@@ -45,8 +45,9 @@ resource "aws_iam_role" "bastion" {
   assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
 }
 
-# Only what the SSM Agent needs. The bastion has no Kubernetes or AWS API access of its own:
-# kubectl runs on the operator's machine with the operator's credentials.
+# Only what the SSM Agent needs. That policy includes ssm:GetParameter(s) on all parameters, but
+# nothing else in AWS and no Kubernetes access: kubectl runs on the operator's machine with the
+# operator's credentials.
 resource "aws_iam_role_policy_attachment" "bastion_ssm" {
   role       = aws_iam_role.bastion.name
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"

@@ -17,9 +17,9 @@ variable "service" {
 }
 
 variable "apm_operation" {
-  description = "Root span name of the monolith's HTTP requests. Depends on the tracer: spandex_phoenix reports phoenix.request; OpenTelemetry through the Agent reports http.server.request."
+  description = "Root span name of the monolith's HTTP requests. OpenTelemetry through the Datadog Agent reports http.server.request; with the spandex_phoenix tracer it would be phoenix.request."
   type        = string
-  default     = "phoenix.request"
+  default     = "http.server.request"
 }
 
 variable "health_check_url" {

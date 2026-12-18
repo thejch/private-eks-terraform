@@ -116,9 +116,11 @@ kubectl -n hello rollout restart deployment/hello   # once the app is deployed
 
 ### 3. Open a tunnel to the private API endpoint
 
-In a second terminal, leave this running:
+In a second terminal, leave this running. A new shell doesn't have step 1's exports, so set them
+again:
 
 ```sh
+export AWS_PROFILE=personal AWS_REGION=us-west-2
 cd infra
 aws ssm start-session \
   --target "$(terraform output -raw bastion_instance_id)" \
@@ -295,15 +297,16 @@ the choices that aren't defaults, and the deploy test above is what checked them
 - **Only the endpoints something calls:** ECR (API and registry) and S3 for images, EC2 for the VPC
   CNI, CloudWatch Logs for the add-on (Container Insights metrics travel as log events), EKS Auth
   for Pod Identity, and Session Manager (`ssm`, `ssmmessages`) for the bastion. SSM Agent
-  3.3.40.0 and later no longer need `ec2messages`. No STS or EKS
+  3.3.40.0 and later use `ssmmessages` instead of `ec2messages` when it's available, and in
+  testing the bastion didn't need `ec2messages`. No STS or EKS
   endpoint: nodes get their cluster details from user data, and the API server checks their
   tokens with STS on AWS's side. Every interface endpoint uses private DNS, so the usual regional
   hostnames resolve to it, and its security group allows HTTPS from the VPC CIDR only.
 - **SSM tunnel over a public endpoint with an IP allowlist, or a VPN:** no inbound ports and no
   public endpoint at all. Every session is authenticated with IAM and recorded in CloudTrail (the
   forwarded traffic itself isn't logged). The bastion's role is `AmazonSSMManagedInstanceCore`
-  only: it can't call AWS or Kubernetes itself, and kubectl runs with the operator's own
-  credentials.
+  only: what the SSM Agent needs (which includes reading SSM parameters) and no other AWS access.
+  It has no Kubernetes credentials; kubectl runs with the operator's own.
 - **EKS access entries, not the `aws-auth` ConfigMap:** cluster access is managed through the EKS
   API (`authentication_mode = "API"`), so Terraform can grant it without reaching inside the
   cluster. The identity that runs `apply` gets cluster-admin through an access entry.
@@ -381,8 +384,10 @@ The internet gateway then exists, but nothing behind the load balancer is reacha
   (IMDSv2 required, hop limit 1, the module's defaults): a pod on the pod network can't reach the
   metadata service, so it can't get the node's credentials. Pods on the host network still can,
   and the hello namespace's `baseline` Pod Security Standard is what stops a pod there from asking
-  for the host network. The bastion gets only `AmazonSSMManagedInstanceCore`, so it can
-  forward a connection but can't call AWS or Kubernetes itself. The CloudWatch agent gets its role
+  for the host network. The bastion gets only `AmazonSSMManagedInstanceCore`: the SSM
+  Agent's permissions, which include reading SSM parameters, and no Kubernetes credentials. That
+  is broader than a port forward needs; production would use a narrower custom policy, or keep
+  secrets in Secrets Manager rather than in SSM parameters. The CloudWatch agent gets its role
   through EKS Pod Identity, so no OIDC provider and no long-lived keys anywhere.
 - **Network rules kept tight.** The endpoint security group allows only HTTPS from the VPC CIDR.
   The cluster security group allows the bastion on 443 only. Between nodes everything is open,

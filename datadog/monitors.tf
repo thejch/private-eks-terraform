@@ -99,7 +99,7 @@ resource "datadog_monitor" "db_pool_exhausted" {
 
   monitor_thresholds {
     critical = 5
-    warning  = 1
+    warning  = 0 # the comparator is >, so this warns on the first error
   }
 
   renotify_interval = 30

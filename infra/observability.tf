@@ -78,7 +78,10 @@ resource "aws_cloudwatch_metric_alarm" "node_count" {
 
 # A hello container restarted: crashes, OOM kills or failed liveness probes.
 # pod_number_of_container_restarts is a running total per pod, so alarm on its increase.
-# PodName is the workload's name (the Deployment, "hello"), not the generated pod name.
+# PodName is the workload's name (the Deployment, "hello"), not the generated pod name, so both
+# replicas report into one series. Maximum, not Sum: Sum adds up every sample in the period, so
+# once a pod had restarted, a period with one sample more than the last would look like a new
+# restart. The trade-off: a restart in the pod with the lower count is missed until it overtakes.
 resource "aws_cloudwatch_metric_alarm" "hello_restarts" {
   alarm_name        = "${var.name}-hello-container-restarts"
   alarm_description = "A container in the hello Deployment restarted in the last 5 minutes."
@@ -109,7 +112,7 @@ resource "aws_cloudwatch_metric_alarm" "hello_restarts" {
         Namespace   = "hello"
         PodName     = "hello"
       }
-      stat   = "Sum"
+      stat   = "Maximum"
       period = 300
     }
   }

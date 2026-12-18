@@ -184,7 +184,8 @@ The count itself says something more. 858 days × 739 price rows is about 634,00
 PostgreSQL knows the inner side has at most one match per outer row ("inner unique"), which
 points to a unique index on `aggregate_price_graph (company_id, price_day)` already existing: each
 day scans, on average, half of the company's rows before finding its own. Without such an index
-it would test every pair (I got 633,323 removed when I reproduced it with no unique index).
+it would test every pair (with a series the same length as Clarity's and no unique index, I got
+633,323 removed, which is 858 × 739 minus the 739 matches).
 
 ### Why the date isn't in the join key
 
@@ -201,7 +202,8 @@ FROM pg_operator WHERE oprname = '=' AND oprleft = 'timestamptz'::regtype AND op
 ```
 
 That's also why the `Merge Left Join` against `priced_transactions` can use the series as its
-key: merge joins accept these cross-type comparisons, whatever type `transaction_at` is.
+key: merge joins accept these cross-type comparisons, as long as `transaction_at` is a `date`,
+`timestamp` or `timestamptz`.
 
 I reproduced the effect on PostgreSQL 17 with made-up data (one company with 739 price days, 500
 other companies, no unique index, and a series running to today, so the counts are bigger than
@@ -273,8 +275,10 @@ time, and p95.
   (`company_id = c0.id`), so the planner estimates for an average company; this one is probably
   just busier than average. Stale statistics are possible too, but this doesn't show it, and it
   isn't the cause here.
-- The series estimate is 1,000 rows against 858: PostgreSQL assumes 1,000 rows for a set-returning
-  function. That's harmless here, but it's another reason to give the planner plain dates.
+- The series estimate is 1,000 rows against 858: 1,000 is PostgreSQL's default for a set-returning
+  function it can't estimate (newer versions estimate this one). That's harmless here, but
+  PostgreSQL 12 and later estimate an integer series like the one in the fix from its bounds,
+  which is another reason to use it.
 - If `aggregate_price_graph` is a daily rollup, the chart only changes when a new day's prices
   land, so the result could also be cached per company until then.
 

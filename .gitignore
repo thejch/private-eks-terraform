@@ -1,0 +1,25 @@
+# Terraform working files and state. State holds resource IDs and the account ID.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfplan
+
+# Per-account values (the allowed account ID). See infra/terraform.tfvars.example.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Local overrides
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Kubeconfigs and credentials
+kubeconfig*
+*.kubeconfig
+.env
+
+# Commit .terraform.lock.hcl: it pins provider versions and checksums.

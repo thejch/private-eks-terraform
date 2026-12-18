@@ -49,6 +49,23 @@ module "eks" {
     }
   }
 
+  # The module's node rules allow node-to-node TCP only on 53 and 1025-65535. The VPC CNI gives
+  # pods the node's security group, so a pod on one node could not reach the hello pod (port 80)
+  # on the other, and the ClusterIP Service failed for every request routed across nodes. Found
+  # in the first deploy. Kubernetes expects a flat pod network; NetworkPolicy is the place to
+  # restrict it.
+  # https://kubernetes.io/docs/concepts/services-networking/#the-kubernetes-network-model
+  node_security_group_additional_rules = {
+    ingress_self_all = {
+      description = "Node to node, all ports and protocols (pod to pod)"
+      type        = "ingress"
+      protocol    = "-1"
+      from_port   = 0
+      to_port     = 0
+      self        = true
+    }
+  }
+
   # Add-on versions are pinned (the module's default is most_recent = true, which looks up the
   # newest version on every plan and would upgrade on the next apply). Each is the version AWS
   # marks as the default for Kubernetes 1.37 (2026-12-17); bump them deliberately on upgrades:

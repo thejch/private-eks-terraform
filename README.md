@@ -171,7 +171,16 @@ image that can't be pulled fails the apply rather than going unnoticed.
 kubectl -n hello get pods -o wide
 kubectl -n hello describe pod -l app.kubernetes.io/name=hello | grep Image:   # the ECR pull-through URI
 kubectl -n hello port-forward svc/hello 8080:80
-curl http://127.0.0.1:8080    # in another terminal; repeat to see both pods answer
+curl http://127.0.0.1:8080    # in another terminal
+```
+
+`port-forward` to a Service picks one pod and stays on it, so that curl always shows the same
+hostname. To see the Service balance across both pods, curl it from inside the cluster (the
+nginx image has curl; the sleep gives the new pod's network a few seconds to come up):
+
+```sh
+kubectl -n hello run curl --rm -i --restart=Never --image="$(cd ../infra && terraform output -raw app_image)" -- \
+  sh -c 'sleep 5; for i in $(seq 8); do curl -s -m 3 http://hello; done'
 ```
 
 And that there is no internet gateway (this returns an empty list):

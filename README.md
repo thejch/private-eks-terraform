@@ -50,6 +50,8 @@ flowchart LR
 infra/       Stage 1: VPC, VPC endpoints, ECR pull-through cache, EKS, SSM bastion, CloudWatch
 app/         Stage 2: the hello service, deployed through the SSM tunnel
 datadog/     The top five Datadog alerts for the platform in the assignment (validate only)
+docs/        Screenshots from the test deploy
+ANSWERS.md   The observability answer and the two issue investigations
 .tflint.hcl  TFLint: the built-in Terraform rules and the AWS ruleset
 ```
 
@@ -270,7 +272,17 @@ tflint --recursive --config "$PWD/.tflint.hcl"
 
 ## Design decisions
 
-<!-- TODO: 1–2 paragraphs once the code is final -->
+The design starts from the hardest requirement: no internet gateway, yet public images still
+pull. Rather than add a way out of the VPC, everything the cluster needs from outside comes to it
+through AWS: images through an ECR pull-through cache that fetches from ECR Public on AWS's side,
+and every AWS API the nodes call through a VPC endpoint. With no route out there is also no route
+in, so the API endpoint is private and operators reach it through Session Manager, which needs
+no inbound port either. Observability uses CloudWatch for the same reason: it needs nothing
+outside the account.
+
+Everything else is kept small on purpose: the community VPC and EKS modules with their defaults
+wherever they fit (each override says why), two nodes, one app, two alarms. The bullets below are
+the choices that aren't defaults, and the deploy test above is what checked them.
 
 - **Pull-through cache over copying images:** the requirement is to keep pulling from public
   registries without an internet route. A cache rule keeps using the upstream tags, refreshes
@@ -316,24 +328,69 @@ tflint --recursive --config "$PWD/.tflint.hcl"
 
 ### How would you expose this application to the internet without a public EKS endpoint?
 
-<!-- TODO: draft. The EKS API endpoint and the app's ingress are separate: the API stays private
-either way. Options to weigh:
-- API Gateway HTTP API + VPC Link to an internal ALB/NLB: works with no internet gateway in this VPC.
-- A separate ingress VPC with a public ALB, reaching the service over PrivateLink (NLB endpoint
-  service): keeps the cluster VPC without an IGW; more moving parts.
-- CloudFront with a VPC origin (internal ALB): the cleanest edge setup, but AWS requires an
-  internet gateway attached to the VPC (it carries no traffic), so it breaks this design's rule.
-- Cloudflare Tunnel: needs outbound access to Cloudflare, which this VPC doesn't have. -->
+The EKS API endpoint and the application's front door are separate things. The API endpoint
+stays private whatever happens; the question is how internet traffic reaches the hello pods.
+
+**With no internet gateway (this design): API Gateway with a VPC Link to an internal load
+balancer.** API Gateway is a managed public endpoint that lives outside the VPC; a VPC Link lets
+it send requests to an internal Application Load Balancer in the private subnets, which forwards
+to the pods. The VPC still has no internet gateway and nothing in it gets a public IP. In
+Terraform that's the AWS Load Balancer Controller (an `Ingress` with the `internal` scheme, plus
+an `elasticloadbalancing` VPC endpoint so the controller can reach the ELB API), and an HTTP API
+with a VPC Link and a route to the ALB listener. TLS ends at API Gateway with an ACM certificate
+on a custom domain.
+
+Other options, and why they're second:
+
+- **A separate ingress VPC** with a public load balancer, reaching the service over PrivateLink
+  (an endpoint service on an internal NLB). The cluster VPC stays without an internet gateway, but
+  it's two VPCs and an extra load balancer to run.
+- **CloudFront with a VPC origin** pointing at the internal ALB. Good edge features (caching, WAF,
+  Shield), but AWS requires an internet gateway attached to the origin's VPC, even though it
+  carries no traffic, so it breaks this design's rule.
+- **Cloudflare Tunnel or similar:** the connector dials out to the provider, and this VPC has no
+  route out.
+
+Outside the constraints of this exercise, the usual production answer is simpler still: public
+subnets holding only an internet-facing ALB, with the nodes and the API endpoint staying private.
+The internet gateway then exists, but nothing behind the load balancer is reachable from outside.
 
 ### Justify any security decisions or trade-offs you made during this design.
 
-<!-- TODO: draft. No internet route (and its cost: endpoints, the cache warm-up step); private API
-endpoint + SSM (vs. operator convenience); endpoint security group limited to the VPC CIDR on
-443; node and bastion IAM scoped (ECR read + pull-through import only; bastion SSM core only);
-AWS-owned key for secrets encryption instead of a customer-managed KMS key; Pod Identity, no
-IRSA/OIDC provider; Pod Security admission (baseline) on the hello namespace; what's left out for
-a take-home: endpoint policies, a single egress proxy for other third-party calls, network
-policies, remote state with locking; alarms go to email, not an on-call tool. -->
+**Decisions, and what each one costs:**
+
+- **No route to the internet at all.** Nothing in the VPC can be reached from outside, and nothing
+  inside can send data out except to AWS services. The cost is money and friction: seven
+  interface endpoints are about a third of the hourly bill (more than the nodes), and every new
+  AWS service the cluster needs is a new endpoint. A third-party API (a payment provider, say)
+  would need an egress path designed for it.
+- **Private API endpoint, reached through Session Manager.** No public Kubernetes API, no SSH and
+  no inbound security group rules; sessions are authenticated with IAM and recorded in
+  CloudTrail. The cost is operator convenience: kubectl and the `app/` Terraform need a tunnel
+  open, and it drops after 20 idle minutes. For a team I'd look at AWS Client VPN instead.
+- **Least-privilege IAM.** The nodes get ECR read-only plus the two pull-through cache permissions,
+  scoped to the `ecr-public/` prefix. The bastion gets only `AmazonSSMManagedInstanceCore`, so it
+  can forward a connection but can't call AWS or Kubernetes itself. The CloudWatch agent gets its
+  role through EKS Pod Identity, so no OIDC provider and no long-lived keys anywhere.
+- **Network rules kept tight.** The endpoint security group allows only HTTPS from the VPC CIDR.
+  The cluster security group allows the bastion on 443 only. Between nodes everything is open,
+  because Kubernetes expects a flat pod network (see the test results).
+- **In-cluster defaults raised a little.** The hello namespace enforces the `baseline` Pod Security
+  Standard; the container can't escalate privileges, uses the runtime's default seccomp profile,
+  and has a memory limit.
+- **AWS-owned encryption key, not a customer-managed KMS key.** Kubernetes secrets are still
+  envelope-encrypted; I give up control over key rotation and key policy, and save a key that
+  costs money and outlives the cluster.
+
+**Left out because this is a take-home; I'd add them for production:**
+
+- VPC endpoint policies, so the endpoints only reach this account's resources (today they'd allow
+  any principal's requests to, say, another account's S3 bucket).
+- Kubernetes NetworkPolicies, so pods can't talk to each other by default.
+- Remote Terraform state (S3, with locking) instead of local files.
+- The `restricted` Pod Security Standard (nginx would need to run as non-root on a high port).
+- Alarms routed to the on-call tool, not email.
+- Image scanning and pinning by digest, since the cache refreshes tags from upstream.
 
 ## How this was built
 

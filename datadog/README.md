@@ -5,8 +5,14 @@ an Elixir monolith on EKS behind a GraphQL API, PostgreSQL on RDS, observed with
 is low but each transaction is worth a lot, so the alerts lean on outside-in checks and explicit
 failure signals rather than on traffic-volume ratios alone.
 
-This directory is written to be read and validated, not applied: the names (service, Deployment,
-RDS instance, notification handles) are placeholders in `variables.tf`.
+The names (service, Deployment, RDS instance, notification handles) are placeholders in
+`variables.tf`, since there's no real platform to point them at.
+
+> **Tested 2026-12-18** in a Datadog trial organization (US3): `terraform plan` passed, with
+> Datadog's validate API accepting all four monitor queries, then `apply` created all five
+> (synthetic test paused for the run, so it didn't probe the placeholder URL) and `destroy`
+> removed them. With no data in the trial org the monitors had nothing to evaluate, so this
+> checks the configuration, not the thresholds.
 
 | # | Monitor | Severity | Why |
 | --- | --- | --- | --- |
@@ -25,5 +31,10 @@ also pages once it's down to 10 GiB, since a full volume is an outage.
 cd datadog
 terraform init
 terraform validate
-# plan and apply need DD_API_KEY and DD_APP_KEY, and real values for the variables
+export DD_API_KEY=... DD_APP_KEY=...   # an API key and an application key
+export TF_VAR_datadog_api_url=https://api.us3.datadoghq.com/   # only if your site isn't US1
+terraform plan   # Datadog validates each monitor's query here
 ```
+
+Log monitors need log management turned on in the organization (Logs, then Get started);
+until then Datadog rejects the query with "Track logs is not yet enabled".

@@ -49,7 +49,7 @@ flowchart LR
 ```
 infra/       Stage 1: VPC, VPC endpoints, ECR pull-through cache, EKS, SSM bastion, CloudWatch
 app/         Stage 2: the hello service, deployed through the SSM tunnel
-datadog/     The top five Datadog alerts for the platform in the assignment (validate only)
+datadog/     The top five Datadog alerts for the platform in the assignment (tested in a trial org)
 docs/        Screenshots from the test deploy
 ANSWERS.md   The observability answer and the two issue investigations
 .tflint.hcl  TFLint: the built-in Terraform rules and the AWS ruleset

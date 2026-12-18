@@ -7,8 +7,8 @@ API endpoint is private, and operators reach it through an SSM Session Manager t
 SSH and no inbound ports. `datadog/` holds the Terraform for the top five Datadog alerts I'd set
 up for the platform described in the assignment.
 
-> **Draft (2026-12-17).** The Terraform validates and plans cleanly; it hasn't been applied yet.
-> Commands and output names below get checked on the first deploy.
+> **Tested 2026-12-17:** deployed with the steps below, checked (results under step 5) and
+> destroyed.
 
 ## What it builds
 
@@ -69,7 +69,7 @@ its own. Every input that overrides a module default carries a comment saying wh
 - Terraform 1.9 or later
 - AWS CLI v2 and the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
 - kubectl
-- Docker (only to warm the image cache in step 2)
+- Docker (only for the fallback in step 2)
 - Optional: [TFLint](https://github.com/terraform-linters/tflint)
 
 Running cost while it's up: roughly US$0.40 an hour. That's the EKS control plane ($0.10), seven
@@ -94,38 +94,25 @@ terraform apply
 on the wrong profile fails at plan time. This takes about 15–20 minutes, mostly the EKS control
 plane and the node group.
 
-### 2. Warm the pull-through cache
+### 2. The image cache (nothing to do)
 
-<!-- TEST PLAN (remove once done): on the first deploy, SKIP this step and go straight to steps 3–4.
-Before step 4, confirm the cached repository doesn't exist yet, or the test proves nothing:
-  aws ecr describe-repositories --repository-names ecr-public/docker/library/nginx
-  (expect RepositoryNotFoundException)
-Then check `kubectl -n hello get pods` and the pod events:
-- Image pulled: the first pull worked through the VPC endpoints alone. Rewrite this step as an
-  optional safeguard: "AWS's docs say the first pull may need an internet route; in testing it
-  wasn't needed."
-- ImagePullBackOff / pull error: copy the exact error into the notes. AccessDenied means IAM (the
-  node role's pull-through permissions); a timeout means the network (endpoints, DNS, security
-  groups). Then run the commands below, `kubectl -n hello rollout restart deployment/hello`, and
-  keep this step as required, saying that testing hit the error.
-Record which one happened, with the date, in this README and in the Clarity notes. -->
+ECR's docs say the first pull through a cache rule needs a route to the internet when ECR is
+reached through interface VPC endpoints. In testing it didn't: with the cached repository not yet
+created, both nodes pulled `nginx:1.30.9` through the endpoints alone in about four seconds, and
+ECR created the repository and fetched the image from upstream on AWS's side.
 
-AWS documents that the first pull through a cache rule may need a route to the internet when ECR
-is reached through VPC endpoints. The VPC has none, so pull the image once from your machine; this
-creates the cached repository, and every later pull (including the nodes') is served from it.
+If a first pull ever fails with a timeout (an `AccessDenied` would be IAM, not the network), pull
+the image once from your machine. That creates the cached repository, and the nodes' pulls are
+then served from it:
 
 ```sh
 REGISTRY=$(terraform output -raw ecr_registry)
 aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
 docker pull "$(terraform output -raw app_image)"
+kubectl -n hello rollout restart deployment/hello   # once the app is deployed
 ```
 
 ### 3. Open a tunnel to the private API endpoint
-
-<!-- TEST NOTE (remove once done): there's no ec2messages endpoint, on the strength of AWS's note that
-SSM Agent 3.3.40.0+ uses ssmmessages instead. Check the bastion registered and its agent version:
-  aws ssm describe-instance-information --query 'InstanceInformationList[].[InstanceId,PingStatus,AgentVersion]'
-If it never shows Online, or start-session fails, add "ec2messages" back in infra/vpc.tf. -->
 
 In a second terminal, leave this running:
 
@@ -137,8 +124,17 @@ aws ssm start-session \
   --parameters "host=$(terraform output -raw cluster_endpoint_host),portNumber=443,localPortNumber=8443"
 ```
 
-Session Manager ends a session after 20 idle minutes by default; if kubectl or Terraform starts
-timing out, run it again.
+Session Manager ends a session after 20 idle minutes by default; if kubectl or Terraform gets
+"connection refused" on 127.0.0.1:8443, run it again.
+
+If the session won't start, check the bastion has registered with Systems Manager (it shows
+`Online` a minute or two after apply; in testing, with SSM Agent 3.3.5828.0 and no `ec2messages`
+endpoint):
+
+```sh
+aws ssm describe-instance-information \
+  --query 'InstanceInformationList[].[InstanceId,PingStatus,AgentVersion]'
+```
 
 Then point kubectl at the tunnel. TLS still verifies the cluster's real hostname
 (`--tls-server-name`), so nothing is skipped:
@@ -192,11 +188,10 @@ aws ec2 describe-internet-gateways \
   --query InternetGateways
 ```
 
-<!-- TODO: screenshot of the curl output and the Container Insights view once deployed -->
-
 Observability, in the CloudWatch console (us-west-2):
 
-- **Container Insights:** cluster, node and pod metrics for the cluster.
+- **Container Insights** (Infrastructure Monitoring → Container Insights): cluster, node and pod
+  metrics for the cluster.
 - **Log groups:** `/aws/eks/<cluster>/cluster` (control plane) and
   `/aws/containerinsights/<cluster>/application` (container logs, including the hello pods). All
   keep seven days.
@@ -204,6 +199,51 @@ Observability, in the CloudWatch console (us-west-2):
   Deployment. Both notify the SNS topic `private-eks-alarms` when they fire and when they clear.
   With `alarm_email` set in `terraform.tfvars`, the topic emails you; confirm the subscription from
   the email AWS sends after apply. In a real setup the topic would feed the on-call tool.
+
+### Test results (2026-12-17)
+
+The cached repository didn't exist before the app was deployed, so the pull below went through
+the cache cold. Account ID masked:
+
+```console
+$ kubectl -n hello get pods -o wide
+NAME                     READY   STATUS    RESTARTS   AGE   IP           NODE                                        NOMINATED NODE   READINESS GATES
+hello-5ffc6d6f5d-jvmkg   1/1     Running   0          59m   10.0.3.207   ip-10-0-6-46.us-west-2.compute.internal     <none>           <none>
+hello-5ffc6d6f5d-q4xmq   1/1     Running   0          59m   10.0.30.87   ip-10-0-24-129.us-west-2.compute.internal   <none>           <none>
+
+$ kubectl -n hello describe pod -l app.kubernetes.io/name=hello | grep Image:
+    Image:           <account-id>.dkr.ecr.us-west-2.amazonaws.com/ecr-public/docker/library/nginx:1.30.9
+    Image:           <account-id>.dkr.ecr.us-west-2.amazonaws.com/ecr-public/docker/library/nginx:1.30.9
+
+$ kubectl -n hello run curl --rm -i --restart=Never --image="$(cd ../infra && terraform output -raw app_image)" -- \
+    sh -c 'sleep 5; for i in $(seq 8); do curl -s -m 3 http://hello; done'
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-q4xmq, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+Hello from hello-5ffc6d6f5d-jvmkg, a private EKS cluster with no internet gateway.
+
+$ aws ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$(terraform output -raw vpc_id)" --query InternetGateways
+[]
+```
+
+The page in a browser, through the SSM tunnel and `kubectl port-forward`:
+
+![hello page at 127.0.0.1:8080](docs/hello-browser.png)
+
+Container Insights: two ready nodes, no container restarts, and both alarms OK ("1 OK" against
+Clusters and Workloads):
+
+![Container Insights cluster view for private-eks](docs/container-insights.png)
+
+What the test deploy found: pods on different nodes couldn't reach each other on port 80. The EKS
+module's node security group allows node-to-node TCP only on 53 and 1025–65535, and with the VPC
+CNI pods use the node's security group, so the Service timed out whenever it routed a request to
+the pod on the other node. `kubectl port-forward` and the kubelet's health checks stay on one
+node, so neither showed it. The fix is a node-to-node rule for all traffic (`infra/eks.tf`).
 
 ### 6. Tear down
 

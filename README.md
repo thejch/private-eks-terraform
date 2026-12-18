@@ -275,10 +275,10 @@ tflint --recursive --config "$PWD/.tflint.hcl"
 The design starts from the hardest requirement: no internet gateway, yet public images still
 pull. Rather than add a way out of the VPC, everything the cluster needs from outside comes to it
 through AWS: images through an ECR pull-through cache that fetches from ECR Public on AWS's side,
-and every AWS API the nodes call through a VPC endpoint. With no route out there is also no route
-in, so the API endpoint is private and operators reach it through Session Manager, which needs
-no inbound port either. Observability uses CloudWatch for the same reason: it needs nothing
-outside the account.
+and every AWS API the nodes call through a VPC endpoint. The Kubernetes API endpoint is private
+too (a public one would live on AWS's side and wouldn't need this VPC's internet gateway, so it
+has to be turned off separately), and operators reach it through Session Manager, which needs no
+inbound port. Observability uses CloudWatch because it needs nothing outside the account.
 
 Everything else is kept small on purpose: the community VPC and EKS modules with their defaults
 wherever they fit (each override says why), two nodes, one app, two alarms. The bullets below are
@@ -336,7 +336,11 @@ balancer.** API Gateway is a managed public endpoint that lives outside the VPC;
 it send requests to an internal Application Load Balancer in the private subnets, which forwards
 to the pods. The VPC still has no internet gateway and nothing in it gets a public IP. In
 Terraform that's the AWS Load Balancer Controller (an `Ingress` with the `internal` scheme, plus
-an `elasticloadbalancing` VPC endpoint so the controller can reach the ELB API), and an HTTP API
+an `elasticloadbalancing` VPC endpoint so the controller can reach the ELB API; in a private
+cluster it also runs with its WAF and Shield integrations turned off, since those APIs have no
+endpoints here, per the
+[EKS private cluster docs](https://docs.aws.amazon.com/eks/latest/userguide/private-clusters.html)),
+and an HTTP API
 with a VPC Link and a route to the ALB listener. TLS ends at API Gateway with an ACM certificate
 on a custom domain.
 
@@ -360,7 +364,9 @@ The internet gateway then exists, but nothing behind the load balancer is reacha
 **Decisions, and what each one costs:**
 
 - **No route to the internet at all.** Nothing in the VPC can be reached from outside, and nothing
-  inside can send data out except to AWS services. The cost is money and friction: seven
+  inside can open a connection out except to AWS services. (DNS is the exception: the VPC
+  resolver still answers public names, which a determined attacker could tunnel data through.)
+  The cost is money and friction: seven
   interface endpoints are about a third of the hourly bill (more than the nodes), and every new
   AWS service the cluster needs is a new endpoint. A third-party API (a payment provider, say)
   would need an egress path designed for it.
@@ -368,10 +374,16 @@ The internet gateway then exists, but nothing behind the load balancer is reacha
   no inbound security group rules; sessions are authenticated with IAM and recorded in
   CloudTrail. The cost is operator convenience: kubectl and the `app/` Terraform need a tunnel
   open, and it drops after 20 idle minutes. For a team I'd look at AWS Client VPN instead.
-- **Least-privilege IAM.** The nodes get ECR read-only plus the two pull-through cache permissions,
-  scoped to the `ecr-public/` prefix. The bastion gets only `AmazonSSMManagedInstanceCore`, so it
-  can forward a connection but can't call AWS or Kubernetes itself. The CloudWatch agent gets its
-  role through EKS Pod Identity, so no OIDC provider and no long-lived keys anywhere.
+- **IAM kept narrow, with one known gap.** The only permissions added to the node role are the
+  two pull-through cache actions, scoped to the `ecr-public/` prefix. The module's defaults also
+  give it the worker-node, ECR read-only and VPC CNI policies, and the CNI policy can create and
+  modify network interfaces. What keeps pods from borrowing it is the instance metadata setting
+  (IMDSv2 required, hop limit 1, the module's defaults): a pod on the pod network can't reach the
+  metadata service, so it can't get the node's credentials. Pods on the host network still can,
+  and the hello namespace's `baseline` Pod Security Standard is what stops a pod there from asking
+  for the host network. The bastion gets only `AmazonSSMManagedInstanceCore`, so it can
+  forward a connection but can't call AWS or Kubernetes itself. The CloudWatch agent gets its role
+  through EKS Pod Identity, so no OIDC provider and no long-lived keys anywhere.
 - **Network rules kept tight.** The endpoint security group allows only HTTPS from the VPC CIDR.
   The cluster security group allows the bastion on 443 only. Between nodes everything is open,
   because Kubernetes expects a flat pod network (see the test results).
@@ -386,6 +398,8 @@ The internet gateway then exists, but nothing behind the load balancer is reacha
 
 - VPC endpoint policies, so the endpoints only reach this account's resources (today they'd allow
   any principal's requests to, say, another account's S3 bucket).
+- The VPC CNI's permissions moved from the node role to the CNI's own Pod Identity role.
+- Route 53 Resolver DNS Firewall, allowing only the domains the cluster needs.
 - Kubernetes NetworkPolicies, so pods can't talk to each other by default.
 - Remote Terraform state (S3, with locking) instead of local files.
 - The `restricted` Pod Security Standard (nginx would need to run as non-root on a high port).

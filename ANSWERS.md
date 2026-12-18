@@ -18,16 +18,17 @@ quiet hour don't page anyone; the monitor in `datadog/` is the plain ratio, to k
 - **Kubernetes and hosts:** the Datadog Agent as a DaemonSet with the Cluster Agent (installed by
   the Datadog Operator or Helm), for node, pod and container metrics, kube-state-metrics, and
   Kubernetes events. Container logs collected by the Agent.
-- **Application traces:** Datadog has no native Elixir tracer, so OpenTelemetry: the Phoenix,
-  Ecto and Absinthe instrumentation libraries, exporting OTLP to the local Agent. That gives
+- **Application traces:** Datadog has no native Elixir tracer, so OpenTelemetry: the instrumentation
+  libraries for Phoenix (with its web server, Bandit or Cowboy), Ecto and Absinthe, exporting OTLP
+  to the local Agent. That gives
   request traces down to each SQL query, and per-GraphQL-operation latency and errors. That last
   part matters: Absinthe returns most errors as HTTP 200 with an `errors` array, so a 5xx rate
   alone misses them.
-- **Application metrics:** `telemetry_metrics` with the `telemetry_metrics_statsd` reporter (in
-  its Datadog format) to DogStatsD: Phoenix request durations, Ecto's
+- **Application metrics:** from Elixir's `:telemetry` events: Phoenix request durations, Ecto's
   per-query `queue_time` and `query_time` (how long a request waited for a pool connection, and how
   long the query ran), BEAM memory, process counts and run-queue length, and background job
-  queues if there are any.
+  queues if there are any. Sent to the Agent's DogStatsD with the `telemetry_metrics_statsd`
+  reporter.
 - **Logs:** JSON, with the trace ID and the release version in every line, so a log line links to
   its trace and to the deploy that produced it.
 - **Database:** Datadog Database Monitoring on the RDS instance (query metrics from
@@ -74,7 +75,9 @@ something is degrading or headroom is gone, but customers can still transact.
 6. TLS certificate expiry within 14 days; nodes NotReady.
 
 The first five of these (P1 1–3, P2 1–2) are in [`datadog/`](datadog/) as Terraform, with the
-reasoning for each in its README.
+reasoning for each in its README. P1-4 is largely covered by the health check and the
+connection-error alert (a database outage trips both), and P1-5 needs the real customer journey
+to script against, so the other two slots go to early warnings: replicas and storage.
 
 ## Issue investigation 1: elevated 500s with `DBConnection.ConnectionError`
 
@@ -108,10 +111,9 @@ Each failed request may be a failed transaction, so service comes before diagnos
 ### Then find the cause
 
 1. **APM traces of the failing requests:** which GraphQL operations fail, and what the slowest
-   successful requests are doing. The OpenTelemetry Ecto instrumentation makes each query span
-   cover the whole time from asking for a connection to decoding the result, and records the
-   parts as attributes. A query span much longer than its query time is time spent waiting for
-   a connection; a long query time is a query holding one.
+   successful requests are doing. Ecto records, for each query, how long it waited for a
+   connection and how long it ran, so a trace shows whether a request was waiting for a
+   connection or holding one.
 2. **Ecto telemetry, `queue_time` against `query_time`:**
    - high `queue_time` with high `query_time` on one query: a slow query is hogging the pool;
    - high `queue_time` with normal `query_time` but many queries per request: an N+1 (a GraphQL
